@@ -1,0 +1,497 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if env._CleanAttachUI then
+	pcall(env._CleanAttachUI)
+end
+
+local PosState = {
+	SavedCFrame = nil,
+	MoveSpeed = 60,
+	SmoothMove = false,
+	ArrivedRadius = 3,
+	Conn = nil
+}
+
+local AttachState = {
+	Enabled = false,
+	TargetPlayer = nil,
+	Mode = "Follow", -- "Follow" | "Orbit" | "Above"
+	Offset = Vector3.new(0, 0, 3),
+	OrbitRadius = 6,
+	OrbitSpeed = 3.5,
+	OrbitAngle = 0,
+	FaceTarget = true,
+	Conn = nil
+}
+
+local Connections = {}
+local GuiRef = nil
+
+local function track(c)
+	table.insert(Connections, c)
+	return c
+end
+
+local function getChar(plr)
+	local char = plr and plr.Character
+	if not char then return nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return nil end
+	return char, hrp, hum
+end
+
+local function stopMove()
+	if PosState.Conn then
+		PosState.Conn:Disconnect()
+		PosState.Conn = nil
+	end
+end
+
+local function stopAttach()
+	AttachState.Enabled = false
+	if AttachState.Conn then
+		AttachState.Conn:Disconnect()
+		AttachState.Conn = nil
+	end
+end
+
+local function getDesiredPos(targetHRP)
+	local tPos = targetHRP.Position
+	local off = AttachState.Offset
+
+	if AttachState.Mode == "Orbit" then
+		local r = math.max(AttachState.OrbitRadius + off.X, 0)
+		local x = math.cos(AttachState.OrbitAngle) * r
+		local z = math.sin(AttachState.OrbitAngle) * r + off.Z
+		return tPos + Vector3.new(x, off.Y, z)
+	elseif AttachState.Mode == "Above" then
+		local yOff = (off.Y ~= 0) and off.Y or 6
+		return tPos + Vector3.new(off.X, yOff, off.Z)
+	else
+		return targetHRP.CFrame:PointToWorldSpace(off)
+	end
+end
+
+local API = {}
+
+function API.SaveCurrentPosition()
+	local _, hrp = getChar(LocalPlayer)
+	if not hrp then return false, "キャラ未検出" end
+	PosState.SavedCFrame = hrp.CFrame
+	return true, hrp.Position
+end
+
+function API.GoToSavedPosition()
+	if not PosState.SavedCFrame then return false, "保存座標なし" end
+	local _, hrp, hum = getChar(LocalPlayer)
+	if not hrp or not hum then return false, "キャラ未検出" end
+
+	stopAttach()
+	stopMove()
+
+	local targetCF = PosState.SavedCFrame
+	if not PosState.SmoothMove then
+		hrp.CFrame = targetCF
+		return true, targetCF.Position
+	end
+
+	PosState.Conn = RunService.Heartbeat:Connect(function(dt)
+		local _, curHRP, curHum = getChar(LocalPlayer)
+		if not curHRP or not curHum then
+			stopMove()
+			return
+		end
+		local delta = targetCF.Position - curHRP.Position
+		local dist = delta.Magnitude
+		if dist <= PosState.ArrivedRadius then
+			curHRP.CFrame = targetCF
+			stopMove()
+			return
+		end
+		local step = math.min(dist, PosState.MoveSpeed * dt)
+		local nextPos = curHRP.Position + (delta.Unit * step)
+		curHRP.CFrame = CFrame.lookAt(nextPos, targetCF.Position)
+	end)
+
+	return true, targetCF.Position
+end
+
+function API.SetTarget(name)
+	if type(name) ~= "string" or name == "" then
+		AttachState.TargetPlayer = nil
+		stopAttach()
+		return nil
+	end
+	local q = string.lower(name)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local nMatch = string.find(string.lower(plr.Name), q, 1, true)
+			local dMatch = string.find(string.lower(plr.DisplayName), q, 1, true)
+			if nMatch or dMatch then
+				AttachState.TargetPlayer = plr
+				return plr
+			end
+		end
+	end
+	AttachState.TargetPlayer = nil
+	stopAttach()
+	return nil
+end
+
+function API.SetMode(mode)
+	if mode == "Follow" or mode == "Orbit" or mode == "Above" then
+		AttachState.Mode = mode
+	end
+end
+
+function API.SetOffset(vec3)
+	if typeof(vec3) == "Vector3" then
+		AttachState.Offset = vec3
+	end
+end
+
+function API.Toggle(state)
+	if state == true then
+		stopMove()
+		if not AttachState.TargetPlayer or AttachState.TargetPlayer == LocalPlayer then
+			return false
+		end
+		AttachState.Enabled = true
+		AttachState.OrbitAngle = 0
+		if AttachState.Conn then AttachState.Conn:Disconnect() end
+
+		AttachState.Conn = RunService.Heartbeat:Connect(function(dt)
+			if not AttachState.Enabled then return end
+			local _, myHRP, myHum = getChar(LocalPlayer)
+			local _, tHRP = getChar(AttachState.TargetPlayer)
+			if not myHRP or not myHum or not tHRP then return end
+
+			if AttachState.Mode == "Orbit" then
+				AttachState.OrbitAngle = (AttachState.OrbitAngle + AttachState.OrbitSpeed * dt) % (math.pi * 2)
+			end
+
+			local tPos = tHRP.Position
+			local dPos = getDesiredPos(tHRP)
+			if AttachState.FaceTarget then
+				myHRP.CFrame = CFrame.lookAt(dPos, tPos)
+			else
+				myHRP.CFrame = CFrame.new(dPos) * myHRP.CFrame.Rotation
+			end
+		end)
+		return true
+	elseif state == false then
+		stopAttach()
+		return false
+	else
+		return API.Toggle(not AttachState.Enabled)
+	end
+end
+
+function API.Destroy()
+	stopAttach()
+	stopMove()
+	for _, c in ipairs(Connections) do
+		c:Disconnect()
+	end
+	table.clear(Connections)
+	if GuiRef then
+		GuiRef:Destroy()
+		GuiRef = nil
+	end
+end
+
+local function buildUI()
+	local old = PlayerGui:FindFirstChild("CleanAttachPosGui")
+	if old then old:Destroy() end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "CleanAttachPosGui"
+	gui.ResetOnSpawn = false
+	gui.Parent = PlayerGui
+	GuiRef = gui
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.fromOffset(280, 325)
+	frame.Position = UDim2.fromScale(0.04, 0.25)
+	frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Parent = gui
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local header = Instance.new("Frame")
+	header.Size = UDim2.new(1, 0, 0, 32)
+	header.BackgroundColor3 = Color3.fromRGB(34, 37, 46)
+	header.BorderSizePixel = 0
+	header.Parent = frame
+	Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -66, 1, 0)
+	title.Position = UDim2.fromOffset(10, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "Attach & Pos"
+	title.TextColor3 = Color3.fromRGB(240, 243, 250)
+	title.TextSize = 13
+	title.Font = Enum.Font.GothamBold
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = header
+
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.fromOffset(24, 22)
+	minBtn.Position = UDim2.new(1, -54, 0.5, -11)
+	minBtn.BackgroundColor3 = Color3.fromRGB(52, 57, 70)
+	minBtn.Text = "-"
+	minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minBtn.TextSize = 13
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.Parent = header
+	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(24, 22)
+	closeBtn.Position = UDim2.new(1, -28, 0.5, -11)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(140, 48, 58)
+	closeBtn.Text = "×"
+	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	closeBtn.TextSize = 13
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.Parent = header
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+	local body = Instance.new("Frame")
+	body.Size = UDim2.new(1, -16, 1, -42)
+	body.Position = UDim2.fromOffset(8, 38)
+	body.BackgroundTransparency = 1
+	body.Parent = frame
+
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 6)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = body
+
+	local status = Instance.new("TextLabel")
+	status.LayoutOrder = 1
+	status.Size = UDim2.new(1, 0, 0, 18)
+	status.BackgroundTransparency = 1
+	status.Text = "待機中"
+	status.TextColor3 = Color3.fromRGB(165, 214, 167)
+	status.TextSize = 11
+	status.Font = Enum.Font.Gotham
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.Parent = body
+
+	local row1 = Instance.new("Frame")
+	row1.LayoutOrder = 2
+	row1.Size = UDim2.new(1, 0, 0, 28)
+	row1.BackgroundTransparency = 1
+	row1.Parent = body
+
+	local saveBtn = Instance.new("TextButton")
+	saveBtn.Size = UDim2.new(0.49, 0, 1, 0)
+	saveBtn.BackgroundColor3 = Color3.fromRGB(52, 96, 168)
+	saveBtn.Text = "現在地を保存"
+	saveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	saveBtn.TextSize = 12
+	saveBtn.Font = Enum.Font.GothamBold
+	saveBtn.Parent = row1
+	Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 6)
+
+	local goBtn = Instance.new("TextButton")
+	goBtn.Size = UDim2.new(0.49, 0, 1, 0)
+	goBtn.Position = UDim2.fromScale(0.51, 0)
+	goBtn.BackgroundColor3 = Color3.fromRGB(46, 125, 92)
+	goBtn.Text = "保存地へ移動"
+	goBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	goBtn.TextSize = 12
+	goBtn.Font = Enum.Font.GothamBold
+	goBtn.Parent = row1
+	Instance.new("UICorner", goBtn).CornerRadius = UDim.new(0, 6)
+
+	local targetBox = Instance.new("TextBox")
+	targetBox.LayoutOrder = 3
+	targetBox.Size = UDim2.new(1, 0, 0, 26)
+	targetBox.BackgroundColor3 = Color3.fromRGB(34, 37, 46)
+	targetBox.PlaceholderText = "ターゲット名を入力"
+	targetBox.Text = ""
+	targetBox.TextColor3 = Color3.fromRGB(240, 243, 250)
+	targetBox.PlaceholderColor3 = Color3.fromRGB(135, 142, 158)
+	targetBox.TextSize = 12
+	targetBox.Font = Enum.Font.Gotham
+	targetBox.ClearTextOnFocus = false
+	targetBox.Parent = body
+	Instance.new("UICorner", targetBox).CornerRadius = UDim.new(0, 6)
+
+	local modeBtn = Instance.new("TextButton")
+	modeBtn.LayoutOrder = 4
+	modeBtn.Size = UDim2.new(1, 0, 0, 26)
+	modeBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 62)
+	modeBtn.Text = "モード: Follow"
+	modeBtn.TextColor3 = Color3.fromRGB(240, 243, 250)
+	modeBtn.TextSize = 12
+	modeBtn.Font = Enum.Font.GothamSemibold
+	modeBtn.Parent = body
+	Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 6)
+
+	local xyzRow = Instance.new("Frame")
+	xyzRow.LayoutOrder = 5
+	xyzRow.Size = UDim2.new(1, 0, 0, 26)
+	xyzRow.BackgroundTransparency = 1
+	xyzRow.Parent = body
+
+	local function makeAxis(val, xPos)
+		local b = Instance.new("TextBox")
+		b.Size = UDim2.new(0.32, 0, 1, 0)
+		b.Position = UDim2.fromScale(xPos, 0)
+		b.BackgroundColor3 = Color3.fromRGB(34, 37, 46)
+		b.Text = tostring(val)
+		b.TextColor3 = Color3.fromRGB(240, 243, 250)
+		b.TextSize = 12
+		b.Font = Enum.Font.Gotham
+		b.ClearTextOnFocus = false
+		b.Parent = xyzRow
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		return b
+	end
+
+	local xBox = makeAxis(AttachState.Offset.X, 0)
+	local yBox = makeAxis(AttachState.Offset.Y, 0.34)
+	local zBox = makeAxis(AttachState.Offset.Z, 0.68)
+
+	local applyBtn = Instance.new("TextButton")
+	applyBtn.LayoutOrder = 6
+	applyBtn.Size = UDim2.new(1, 0, 0, 26)
+	applyBtn.BackgroundColor3 = Color3.fromRGB(64, 72, 92)
+	applyBtn.Text = "X / Y / Z 反映"
+	applyBtn.TextColor3 = Color3.fromRGB(240, 243, 250)
+	applyBtn.TextSize = 12
+	applyBtn.Font = Enum.Font.GothamSemibold
+	applyBtn.Parent = body
+	Instance.new("UICorner", applyBtn).CornerRadius = UDim.new(0, 6)
+
+	local attachBtn = Instance.new("TextButton")
+	attachBtn.LayoutOrder = 7
+	attachBtn.Size = UDim2.new(1, 0, 0, 28)
+	attachBtn.BackgroundColor3 = Color3.fromRGB(150, 55, 65)
+	attachBtn.Text = "Attach: OFF"
+	attachBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	attachBtn.TextSize = 12
+	attachBtn.Font = Enum.Font.GothamBold
+	attachBtn.Parent = body
+	Instance.new("UICorner", attachBtn).CornerRadius = UDim.new(0, 6)
+
+	local function syncXYZ()
+		local x = tonumber(xBox.Text) or AttachState.Offset.X
+		local y = tonumber(yBox.Text) or AttachState.Offset.Y
+		local z = tonumber(zBox.Text) or AttachState.Offset.Z
+		API.SetOffset(Vector3.new(x, y, z))
+		xBox.Text, yBox.Text, zBox.Text = tostring(x), tostring(y), tostring(z)
+		status.Text = string.format("Offset: %.1f, %.1f, %.1f", x, y, z)
+	end
+
+	track(saveBtn.MouseButton1Click:Connect(function()
+		local ok, info = API.SaveCurrentPosition()
+		status.Text = ok and string.format("保存: %.1f, %.1f, %.1f", info.X, info.Y, info.Z) or tostring(info)
+	end))
+
+	track(goBtn.MouseButton1Click:Connect(function()
+		local ok, info = API.GoToSavedPosition()
+		if ok then
+			attachBtn.Text = "Attach: OFF"
+			attachBtn.BackgroundColor3 = Color3.fromRGB(150, 55, 65)
+			status.Text = string.format("移動: %.1f, %.1f, %.1f", info.X, info.Y, info.Z)
+		else
+			status.Text = tostring(info)
+		end
+	end))
+
+	track(targetBox.FocusLost:Connect(function()
+		local plr = API.SetTarget(targetBox.Text)
+		status.Text = plr and ("対象: " .. plr.DisplayName) or "対象なし"
+	end))
+
+	local modes = { "Follow", "Orbit", "Above" }
+	track(modeBtn.MouseButton1Click:Connect(function()
+		local idx = table.find(modes, AttachState.Mode) or 1
+		local nextMode = modes[(idx % #modes) + 1]
+		API.SetMode(nextMode)
+		modeBtn.Text = "モード: " .. nextMode
+		status.Text = "モード: " .. nextMode
+	end))
+
+	track(applyBtn.MouseButton1Click:Connect(syncXYZ))
+	track(xBox.FocusLost:Connect(syncXYZ))
+	track(yBox.FocusLost:Connect(syncXYZ))
+	track(zBox.FocusLost:Connect(syncXYZ))
+
+	track(attachBtn.MouseButton1Click:Connect(function()
+		if targetBox.Text ~= "" and not AttachState.TargetPlayer then
+			API.SetTarget(targetBox.Text)
+		end
+		syncXYZ()
+		local on = API.Toggle()
+		if on then
+			attachBtn.Text = "Attach: ON"
+			attachBtn.BackgroundColor3 = Color3.fromRGB(46, 125, 92)
+			status.Text = "Attach ON"
+		else
+			attachBtn.Text = "Attach: OFF"
+			attachBtn.BackgroundColor3 = Color3.fromRGB(150, 55, 65)
+			status.Text = "Attach OFF"
+		end
+	end))
+
+	local mini = false
+	track(minBtn.MouseButton1Click:Connect(function()
+		mini = not mini
+		body.Visible = not mini
+		minBtn.Text = mini and "+" or "-"
+		frame.Size = mini and UDim2.fromOffset(280, 32) or UDim2.fromOffset(280, 325)
+	end))
+
+	track(closeBtn.MouseButton1Click:Connect(function()
+		API.Destroy()
+	end))
+
+	local dragging, dragStart, startPos = false, nil, nil
+	track(header.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = inp.Position
+			startPos = frame.Position
+		end
+	end))
+
+	track(UserInputService.InputChanged:Connect(function(inp)
+		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			local d = inp.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end))
+
+	track(UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+end
+
+track(Players.PlayerRemoving:Connect(function(plr)
+	if plr == AttachState.TargetPlayer then
+		AttachState.TargetPlayer = nil
+		stopAttach()
+	end
+end))
+
+buildUI()
+env._CleanAttachUI = API.Destroy
+env.AttachTool = API
+
+return API
